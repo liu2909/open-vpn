@@ -1,0 +1,129 @@
+apply plugin: 'com.android.library'
+android {
+    // Required by AGP 8+: declare the namespace for this library module to match its manifest
+    namespace 'de.blinkt.openvpn'
+
+    // Align compile/target SDK with the app module
+    compileSdkVersion 34
+
+    defaultConfig {
+        minSdkVersion 16
+        targetSdkVersion 33
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    // Ensure AIDL sources are recognized and BuildConfig is generated for the library
+    sourceSets {
+        main {
+            aidl.srcDirs += 'src/main/aidl'
+        }
+    }
+    buildFeatures {
+        // Some older projects disable BuildConfig generation; make sure it's enabled so
+        // classes importing BuildConfig (in the de.blinkt.openvpn package) compile.
+        buildConfig = true
+    }
+
+    // Make the AIDL-generated stubs available to Java compilation. Some environments
+    // (or AGP configurations) may not automatically generate AIDL into the module
+    // build directory; this task ensures all .aidl files are compiled to Java and
+    // added to the java srcDirs so the compiler can find the generated interfaces.
+    def aidlOutDir = new File(rootProject.buildDir, "vpnLib/generated/aidl")
+    sourceSets.main.java.srcDirs += aidlOutDir
+
+    task generateAidlStubs {
+        doLast {
+            def aidlSrc = file('src/main/aidl')
+            if (!aidlSrc.exists()) {
+                logger.lifecycle("No AIDL sources found at ${aidlSrc}")
+                return
+            }
+            aidlOutDir.mkdirs()
+
+            def btDir = new File(android.getSdkDirectory(), 'build-tools')
+            def versions = btDir.listFiles()?.collect { it.name }?.sort()
+            if (!versions) {
+                throw new GradleException('No Android build-tools found in SDK; cannot run aidl')
+            }
+            def aidlExe = new File(btDir, versions.last() + File.separator + 'aidl')
+            if (!aidlExe.exists()) {
+                aidlExe = new File(btDir, versions.last() + File.separator + 'aidl.exe')
+            }
+            if (!aidlExe.exists()) {
+                throw new GradleException("Could not locate aidl executable in build-tools: ${btDir}")
+            }
+
+            // Also include the Android platform AIDL files (so imports like android.os.Bundle
+            // can be resolved). Try to select the platform matching the module's compileSdkVersion
+            // if available; otherwise pick the newest installed platform.
+            def sdkPlatformsDir = new File(android.getSdkDirectory(), 'platforms')
+            def platformAidlDir = null
+            try {
+                def declared = null
+                try { declared = android.compileSdkVersion } catch (e) { declared = null }
+                if (declared) {
+                    def candidate = new File(sdkPlatformsDir, "android-${declared}")
+                    if (candidate.exists()) {
+                        platformAidlDir = candidate
+                    }
+                }
+                if (platformAidlDir == null && sdkPlatformsDir.exists()) {
+                    def platforms = sdkPlatformsDir.listFiles()?.findAll { it.name.startsWith('android-') }?.sort()
+                    if (platforms && platforms.size() > 0) {
+                        platformAidlDir = platforms.last()
+                    }
+                }
+            } catch (ignore) {
+                platformAidlDir = null
+            }
+            aidlSrc.eachFileRecurse { f ->
+                if (f.name.endsWith('.aidl')) {
+                    // Skip vendor/Play Store billing AIDL which imports framework types
+                    // (android.os.Bundle) and isn't needed by the library. This avoids
+                    // errors when the aidl tool can't resolve those imports.
+                    if (f.absolutePath.contains(File.separator + 'com' + File.separator + 'android' + File.separator + 'vending')) {
+                        logger.lifecycle("Skipping AIDL (vendor) file: ${f}")
+                        return
+                    }
+                    // Skip parcelable stubs that conflict with built-in AIDL types
+                    if (f.name == 'ParcelFileDescriptor.aidl') {
+                        logger.lifecycle("Skipping built-in AIDL file: ${f}")
+                        return
+                    }
+                    logger.lifecycle("Generating AIDL stub for: ${f}")
+                    def cmd = [aidlExe.absolutePath]
+                    // include module's aidl sources
+                    cmd += ['-I', aidlSrc.absolutePath]
+                    // include platform framework (if present) so android.* imports work
+                    if (platformAidlDir != null && platformAidlDir.exists()) {
+                        logger.lifecycle("Including platform AIDL dir: ${platformAidlDir}")
+                        cmd += ['-I', platformAidlDir.absolutePath]
+                    }
+                    cmd += ['-o', aidlOutDir.absolutePath, f.absolutePath]
+                    project.exec {
+                        commandLine cmd
+                    }
+                }
+            }
+        }
+    }
+
+    // Ensure AIDL stubs are generated before Java compilation runs
+    tasks.matching { it.name.startsWith('compile') && it.name.endsWith('JavaWithJavac') }.all { t ->
+        t.dependsOn(generateAidlStubs)
+    }
+}
+
+dependencies {
+    implementation fileTree(dir: 'libs', include: ['*.jar'])
+    implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.0.0'
+    implementation 'androidx.appcompat:appcompat:1.1.0'
+}

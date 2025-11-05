@@ -1,0 +1,28 @@
+
+pluginManagement {
+	// Read flutter.sdk from local.properties so we can include the Flutter Gradle
+	// plugin build (packaged inside the Flutter SDK) as an included build. The
+	// plugin must be available to the pluginManagement resolution, so do this
+	// inside pluginManagement (the block must appear first in the script).
+	def localPropertiesFile = new File(rootProject.projectDir, "local.properties")
+	def properties = new Properties()
+
+	assert localPropertiesFile.exists()
+	localPropertiesFile.withReader("UTF-8") { reader -> properties.load(reader) }
+
+	def flutterSdkPath = properties.getProperty("flutter.sdk")
+	assert flutterSdkPath != null, "flutter.sdk not set in local.properties"
+
+	// Make the Flutter Gradle plugin available to the build via included build
+	includeBuild("${flutterSdkPath}/packages/flutter_tools/gradle")
+
+	repositories {
+		gradlePluginPortal()
+		google()
+		mavenCentral()
+	}
+}
+
+include ':app'
+include ':vpnLib'
+
